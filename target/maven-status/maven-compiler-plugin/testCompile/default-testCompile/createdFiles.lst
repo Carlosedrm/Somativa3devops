@@ -1,0 +1,5 @@
+br\pucpr\devops\repository\PessoaRepositoryDbTest.class
+br\pucpr\devops\service\CalculadoraServiceUnitTest.class
+br\pucpr\devops\controller\CalculadoraControllerApiIT.class
+br\pucpr\devops\controller\PessoaControllerApiIT$PessoaDTO.class
+br\pucpr\devops\controller\PessoaControllerApiIT.class

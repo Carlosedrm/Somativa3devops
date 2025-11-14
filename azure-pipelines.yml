@@ -1,0 +1,179 @@
+trigger:
+  branches:
+    include:
+      - 05-deploy-azure
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  AZURE_SUBSCRIPTION: 'ARMConnectDevOpsBrazil'
+  AZURE_APP_NAME: 'spring-web-app-brazil'
+  MYSQL_PORT: '3306'
+  MYSQL_ROOT_PASSWORD: 'root'
+  MYSQL_DB: 'spring'
+  MYSQL_USER: 'root'
+  MYSQL_PASSWORD: 'root'
+  SPRING_DATASOURCE_URL_CI: 'jdbc:mysql://127.0.0.1:3306/spring?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC'
+  MAVEN_REPO: '$(Pipeline.Workspace)/.m2/repository'
+
+stages:
+  - stage: build
+    jobs:
+      - job: build
+        steps:
+          - checkout: self
+
+          # Usa cache do Maven
+          - task: Cache@2
+            displayName: 'Cache Maven (build)'
+            inputs:
+              key: 'maven | "$(Agent.OS)" | **/pom.xml'
+              restoreKeys: 'maven | "$(Agent.OS)"'
+              path: '$(MAVEN_REPO)'
+
+          - task: Maven@4
+            displayName: 'Build'
+            inputs:
+              mavenPomFile: 'pom.xml'
+              goals: >
+                -B -ntp -Dmaven.repo.local=$(MAVEN_REPO)
+                clean package -DskipTests
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              PathtoPublish: '$(System.DefaultWorkingDirectory)'
+              ArtifactName: 'drop'
+              publishLocation: 'Container'
+
+  - stage: test
+    dependsOn: build
+    jobs:
+      - job: tests_job
+        displayName: 'Unit → DB → API'
+        steps:
+          - checkout: self
+
+          # Usa cache do Maven
+          - task: Cache@2
+            displayName: 'Cache Maven (unit)'
+            inputs:
+              key: 'maven | "$(Agent.OS)" | **/pom.xml'
+              restoreKeys: 'maven | "$(Agent.OS)"'
+              path: '$(MAVEN_REPO)'
+
+          # 1) UNIT (rápidos, sem MySQL)
+          - task: Maven@4
+            displayName: 'Unit tests'
+            inputs:
+              mavenPomFile: 'pom.xml'
+              goals: >
+                -B -ntp -Dmaven.repo.local=$(MAVEN_REPO)
+                -Dtest=*UnitTest
+                clean test
+
+          - task: PublishTestResults@2
+            displayName: 'Publicar Unit (Surefire)'
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/surefire-reports/TEST-*.xml'
+              failTaskOnFailedTests: true
+
+          # 2) MySQL efêmero (para DB e API)
+          - task: Bash@3
+            displayName: 'MySQL efêmero'
+            inputs:
+              targetType: 'inline'
+              script: |
+                set -e
+                sudo apt-get update
+                sudo DEBIAN_FRONTEND=noninteractive apt-get install -y mysql-server
+                sudo systemctl start mysql
+                for i in {1..60}; do sudo mysqladmin ping --silent && break; sleep 2; done
+                PASS=$(sudo awk '/password/ {print $3; exit}' /etc/mysql/debian.cnf)
+                sudo mysql -u debian-sys-maint -p"$PASS" \
+                  -e "ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY '$(MYSQL_ROOT_PASSWORD)'; FLUSH PRIVILEGES;"
+                mysql -uroot -p"$(MYSQL_ROOT_PASSWORD)" -e "CREATE DATABASE IF NOT EXISTS \`$(MYSQL_DB)\`;"
+
+          # Usa cache do Maven
+          - task: Cache@2
+            displayName: 'Cache Maven (db)'
+            inputs:
+              key: 'maven | "$(Agent.OS)" | **/pom.xml'
+              restoreKeys: 'maven | "$(Agent.OS)"'
+              path: '$(MAVEN_REPO)'
+
+          # 3) DB (repositórios/JPA)
+          - task: Maven@4
+            displayName: 'DB tests'
+            inputs:
+              mavenPomFile: 'pom.xml'
+              goals: >
+                -B -ntp -Dmaven.repo.local=$(MAVEN_REPO)
+                -Dtest=*DbTest
+                test
+            env:
+              SPRING_PROFILES_ACTIVE: 'test'
+              SPRING_DATASOURCE_URL: $(SPRING_DATASOURCE_URL_CI)
+              SPRING_DATASOURCE_USERNAME: $(MYSQL_USER)
+              SPRING_DATASOURCE_PASSWORD: $(MYSQL_PASSWORD)
+
+          - task: PublishTestResults@2
+            displayName: 'Publicar DB (Surefire)'
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/surefire-reports/TEST-*.xml'
+              failTaskOnFailedTests: true
+
+          # Usa cache do Maven
+          - task: Cache@2
+            displayName: 'Cache Maven (integration)'
+            inputs:
+              key: 'maven | "$(Agent.OS)" | **/pom.xml'
+              restoreKeys: 'maven | "$(Agent.OS)"'
+              path: '$(MAVEN_REPO)'
+
+          # 4) API/Integração (gera cobertura no verify)
+          - task: Maven@4
+            displayName: 'Integration tests'
+            inputs:
+              mavenPomFile: 'pom.xml'
+              goals: >
+                -B -ntp -Dmaven.repo.local=$(MAVEN_REPO)
+                verify
+            env:
+              SPRING_PROFILES_ACTIVE: 'test'
+              SPRING_DATASOURCE_URL: $(SPRING_DATASOURCE_URL_CI)
+              SPRING_DATASOURCE_USERNAME: $(MYSQL_USER)
+              SPRING_DATASOURCE_PASSWORD: $(MYSQL_PASSWORD)
+
+          - task: PublishTestResults@2
+            displayName: 'Publicar Integration (Failsafe)'
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '**/surefire-reports/TEST-*.xml'   # (mantido como você pediu)
+              failTaskOnFailedTests: true
+
+          # 5) Cobertura (JaCoCo)
+          - task: PublishCodeCoverageResults@2
+            displayName: 'Publicar Cobertura (JaCoCo)'
+            inputs:
+              codeCoverageTool: 'JaCoCo'
+              summaryFileLocation: '$(System.DefaultWorkingDirectory)/**/target/site/jacoco/jacoco.xml'
+              reportDirectory: '$(System.DefaultWorkingDirectory)/**/target/site/jacoco'
+              failIfCoverageEmpty: false
+
+  - stage: deploy
+    dependsOn: test
+    jobs:
+      - job: deploy
+        steps:
+          - download: current
+            artifact: drop
+          - task: AzureWebApp@1
+            inputs:
+              azureSubscription: '$(AZURE_SUBSCRIPTION)'
+              appName: '$(AZURE_APP_NAME)'
+              package: '$(Pipeline.Workspace)/drop/**/target/*.jar'
+              appSettings: |
+                -SPRING_PROFILES_ACTIVE prod

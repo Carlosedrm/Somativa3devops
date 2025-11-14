@@ -1,0 +1,9 @@
+br\pucpr\devops\AzureApplication.class
+br\pucpr\devops\controller\HomeController.class
+br\pucpr\devops\controller\CalculadoraController.class
+br\pucpr\devops\service\CalculadoraService.class
+br\pucpr\devops\repository\PessoaRepository.class
+br\pucpr\devops\controller\PessoaController.class
+br\pucpr\devops\bootstrap\PessoaDataLoader.class
+br\pucpr\devops\config\OpenApiConfig.class
+br\pucpr\devops\model\Pessoa.class
